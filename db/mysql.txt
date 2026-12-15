@@ -1,0 +1,116 @@
+import mysql from 'mysql2/promise';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+export const pool = mysql.createPool({
+  host: process.env['DB_HOST'] || '127.0.0.1',
+  port: Number(process.env['DB_PORT'] || 3306),
+  user: process.env['DB_USER'] || 'root',
+  password: process.env['DB_PASSWORD'] || '',
+  database: process.env['DB_NAME'] || 'kaveri_loom_db',
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0,
+  decimalNumbers: true,
+});
+
+export async function initMySqlSchema(): Promise<void> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        uid VARCHAR(128) PRIMARY KEY,
+        name VARCHAR(120) NOT NULL,
+        email VARCHAR(190) NOT NULL UNIQUE,
+        mobile_number VARCHAR(30) NOT NULL DEFAULT '',
+        default_address VARCHAR(500) NOT NULL DEFAULT '',
+        password_hash VARCHAR(255) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS products (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        title VARCHAR(140) NOT NULL,
+        category ENUM('saree', 'blouse', 'household') NOT NULL,
+        product_type VARCHAR(80) NOT NULL,
+        material VARCHAR(120) NOT NULL DEFAULT '',
+        description TEXT NOT NULL,
+        price_inr INT NOT NULL,
+        stock_quantity INT NOT NULL DEFAULT 0,
+        image_url MEDIUMTEXT NOT NULL,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS orders (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        firebase_uid VARCHAR(128) NOT NULL,
+        firebase_email VARCHAR(190) NOT NULL DEFAULT '',
+        customer_name VARCHAR(120) NOT NULL,
+        customer_email VARCHAR(190) NOT NULL,
+        customer_mobile VARCHAR(30) NOT NULL,
+        shipping_address VARCHAR(500) NOT NULL,
+        total_inr INT NOT NULL,
+        status ENUM('confirmed', 'packed', 'shipped', 'delivered') NOT NULL DEFAULT 'confirmed',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS order_items (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        order_id INT NOT NULL,
+        product_id INT NOT NULL,
+        title_snapshot VARCHAR(140) NOT NULL,
+        price_inr_snapshot INT NOT NULL,
+        quantity INT NOT NULL,
+        CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+        CONSTRAINT fk_order_items_product FOREIGN KEY (product_id) REFERENCES products(id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS contact_messages (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        email VARCHAR(190) NOT NULL,
+        mobile VARCHAR(30) NOT NULL,
+        subject VARCHAR(200) NOT NULL,
+        message TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS admin_notifications (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        order_id INT NULL,
+        message VARCHAR(500) NOT NULL,
+        is_read TINYINT(1) NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS store_settings (
+        id INT PRIMARY KEY DEFAULT 1,
+        admin_email VARCHAR(190) NOT NULL DEFAULT 'admin@example.com',
+        admin_whatsapp VARCHAR(30) NOT NULL DEFAULT '',
+        admin_login_email VARCHAR(190) NULL,
+        admin_password_hash VARCHAR(255) NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await conn.query(`
+      INSERT IGNORE INTO store_settings (id, admin_email, admin_whatsapp)
+      VALUES (1, 'admin@example.com', '');
+    `);
+  } finally {
+    conn.release();
+  }
+}
