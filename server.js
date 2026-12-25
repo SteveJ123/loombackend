@@ -780,7 +780,7 @@ app.post('/api/admin/products', async (req, res) => {
       `INSERT INTO products
         (title, category, product_type, cloth_length, material, description, price_inr, stock_quantity, image_url, color, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-      [title, category, productType, dbClothLength, material, description, priceInr, stockQuantity, imageUrl]
+      [title, category, productType, dbClothLength, material, description, priceInr, stockQuantity, imageUrl, color]
     );
     const [rows] = await pool.query(
       'SELECT * FROM products WHERE id = ? LIMIT 1',
