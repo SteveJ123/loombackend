@@ -897,6 +897,64 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
   }
 });
 
+app.get('/api/admin/products/:id',  async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid product ID.' });
+      return;
+    }
+
+    const [rows] = await pool.query(
+      'SELECT * FROM products WHERE id = ? LIMIT 1',
+      [id]
+    );
+
+    if (!rows.length) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+
+    res.json({ product: rows[0] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch product.';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.get('/api/products/by-title', async (req, res) => {
+  try {
+    const rawTitle = String(req.query?.title ?? '').trim();
+    if (!rawTitle) {
+      res.status(400).json({ error: 'Product title is required.' });
+      return;
+    }
+
+    const excludeId = Number(req.query?.excludeId);
+    const hasExcludeId = Number.isInteger(excludeId) && excludeId > 0;
+
+    const sql = hasExcludeId
+      ? `SELECT * FROM products
+         WHERE LOWER(TRIM(title)) = LOWER(TRIM(?))
+           AND is_active = 1
+           AND id <> ?
+         ORDER BY id ASC`
+      : `SELECT * FROM products
+         WHERE LOWER(TRIM(title)) = LOWER(TRIM(?))
+           AND is_active = 1
+         ORDER BY id ASC`;
+
+    const params = hasExcludeId ? [rawTitle, excludeId] : [rawTitle];
+    const [rows] = await pool.query(sql, params);
+
+    res.json({ products: rows });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch products by title.';
+    res.status(500).json({ error: message });
+  }
+});
+
+
 app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
   try {
     const id = Number(req.params.id);
