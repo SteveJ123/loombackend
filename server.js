@@ -666,65 +666,6 @@ app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
   }
 });
 
-// app.post('/api/admin/products', async (req, res) => {
-//   try {
-//     const title = String(req.body?.title || '').trim();
-//     const category = String(req.body?.category || '').trim();
-//     const productType = String(req.body?.productType || '').trim();
-//     const material = String(req.body?.material || '').trim();
-//     const description = String(req.body?.description || '').trim();
-//     const priceInr = Math.round(Number(req.body?.priceInr));
-//     const stockQuantity = Math.round(Number(req.body?.stockQuantity));
-//     const imageUrl = String(req.body?.imageUrl || '').trim();
-
-//     if (title.length < 2 || title.length > 140) {
-//       res.status(400).json({ error: 'Product title must be 2-140 characters.' });
-//       return;
-//     }
-//     if (!['saree', 'blouse', 'household'].includes(category)) {
-//       res.status(400).json({ error: 'Category must be saree, blouse, or household.' });
-//       return;
-//     }
-//     if (productType.length < 2 || productType.length > 80) {
-//       res.status(400).json({ error: 'Product type / variety is required.' });
-//       return;
-//     }
-//     if (description.length < 5 || description.length > 1000) {
-//       res.status(400).json({ error: 'Please provide a product description.' });
-//       return;
-//     }
-//     if (!Number.isFinite(priceInr) || priceInr <= 0 || priceInr > 10_000_000) {
-//       res.status(400).json({ error: 'Price must be a positive whole number.' });
-//       return;
-//     }
-//     if (!Number.isFinite(stockQuantity) || stockQuantity < 0 || stockQuantity > 100_000) {
-//       res.status(400).json({ error: 'Stock quantity must be 0 or greater.' });
-//       return;
-//     }
-//     if (!isSafeImageUrl(imageUrl)) {
-//       res.status(400).json({
-//         error: 'Please upload a valid JPG/PNG/WebP image (under 300KB) or provide an HTTPS image URL.',
-//       });
-//       return;
-//     }
-
-//     const [insertRes] = await pool.query(
-//       `INSERT INTO products
-//         (title, category, product_type, material, description, price_inr, stock_quantity, image_url, is_active)
-//        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-//       [title, category, productType, material, description, priceInr, stockQuantity, imageUrl]
-//     );
-//     const [rows] = await pool.query(
-//       'SELECT * FROM products WHERE id = ? LIMIT 1',
-//       [insertRes.insertId]
-//     );
-//     res.status(201).json({ product: rows[0] });
-//   } catch (error) {
-//     const message = error instanceof Error ? error.message : 'Failed to create product.';
-//     res.status(500).json({ error: message });
-//   }
-// });
-
 app.post('/api/admin/products', async (req, res) => {
   try {
     const title = String(req.body?.title || '').trim();
@@ -738,6 +679,7 @@ app.post('/api/admin/products', async (req, res) => {
     const stockQuantity = Math.round(Number(req.body?.stockQuantity));
     const imageUrl = String(req.body?.imageUrl || '').trim();
     const color = String(req.body?.color || '').trim();
+    const isFeatured = [true, 1, 'true', '1'].includes(req.body?.isFeatured) ? 1 : 0;
 
     if (title.length < 2 || title.length > 140) {
       res.status(400).json({ error: 'Product title must be 2-140 characters.' });
@@ -778,9 +720,9 @@ app.post('/api/admin/products', async (req, res) => {
 
     const [insertRes] = await pool.query(
       `INSERT INTO products
-        (title, category, product_type, cloth_length, material, description, price_inr, stock_quantity, image_url, color, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-      [title, category, productType, dbClothLength, material, description, priceInr, stockQuantity, imageUrl, color]
+        (title, category, product_type, cloth_length, material, description, price_inr, stock_quantity, image_url, color, is_featured, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      [title, category, productType, dbClothLength, material, description, priceInr, stockQuantity, imageUrl, color, isFeatured]
     );
     const [rows] = await pool.query(
       'SELECT * FROM products WHERE id = ? LIMIT 1',
@@ -792,231 +734,6 @@ app.post('/api/admin/products', async (req, res) => {
     res.status(500).json({ error: message });
   }
 });
-
-// app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
-//   try {
-//     const id = Number(req.params.id);
-//     if (!Number.isInteger(id) || id <= 0) {
-//       res.status(400).json({ error: 'Invalid product ID.' });
-//       return;
-//     }
-
-//     const updates = [];
-//     const values = [];
-
-//     if (req.body?.title !== undefined) {
-//       const v = String(req.body.title).trim();
-//       if (v.length < 2 || v.length > 140) {
-//         res.status(400).json({ error: 'Invalid product title.' });
-//         return;
-//       }
-//       updates.push('title = ?');
-//       values.push(v);
-//     }
-//     if (req.body?.category !== undefined) {
-//       const v = String(req.body.category).trim();
-//       if (!['saree', 'blouse', 'household'].includes(v)) {
-//         res.status(400).json({ error: 'Invalid category.' });
-//         return;
-//       }
-//       updates.push('category = ?');
-//       values.push(v);
-//     }
-//     if (req.body?.productType !== undefined) {
-//       updates.push('product_type = ?');
-//       values.push(String(req.body.productType).trim());
-//     }
-//     if (req.body?.material !== undefined) {
-//       updates.push('material = ?');
-//       values.push(String(req.body.material).trim());
-//     }
-//     if (req.body?.description !== undefined) {
-//       updates.push('description = ?');
-//       values.push(String(req.body.description).trim());
-//     }
-//     if (req.body?.priceInr !== undefined) {
-//       const p = Math.round(Number(req.body.priceInr));
-//       if (!Number.isFinite(p) || p <= 0) {
-//         res.status(400).json({ error: 'Price must be positive.' });
-//         return;
-//       }
-//       updates.push('price_inr = ?');
-//       values.push(p);
-//     }
-//     if (req.body?.stockQuantity !== undefined) {
-//       const s = Math.round(Number(req.body.stockQuantity));
-//       if (!Number.isFinite(s) || s < 0) {
-//         res.status(400).json({ error: 'Stock quantity cannot be negative.' });
-//         return;
-//       }
-//       updates.push('stock_quantity = ?');
-//       values.push(s);
-//     }
-//     if (req.body?.imageUrl !== undefined) {
-//       const url = String(req.body.imageUrl).trim();
-//       if (!isSafeImageUrl(url)) {
-//         res.status(400).json({ error: 'Invalid image URL or upload.' });
-//         return;
-//       }
-//       updates.push('image_url = ?');
-//       values.push(url);
-//     }
-//     if (req.body?.isActive !== undefined) {
-//       updates.push('is_active = ?');
-//       values.push(Boolean(req.body.isActive) ? 1 : 0);
-//     }
-
-//     if (updates.length === 0) {
-//       res.status(400).json({ error: 'No valid fields to update.' });
-//       return;
-//     }
-
-//     values.push(id);
-//     const [updRes] = await pool.query(
-//       `UPDATE products SET ${updates.join(', ')} WHERE id = ?`,
-//       values
-//     );
-//     if (updRes.affectedRows === 0) {
-//       res.status(404).json({ error: 'Product not found.' });
-//       return;
-//     }
-
-//     const [rows] = await pool.query(
-//       'SELECT * FROM products WHERE id = ? LIMIT 1',
-//       [id]
-//     );
-//     res.json({ product: rows[0] });
-//   } catch (error) {
-//     const message = error instanceof Error ? error.message : 'Failed to update product.';
-//     res.status(500).json({ error: message });
-//   }
-// });
-
-
-// app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
-//   try {
-//     const id = Number(req.params.id);
-//     if (!Number.isInteger(id) || id <= 0) {
-//       res.status(400).json({ error: 'Invalid product ID.' });
-//       return;
-//     }
-
-//     const updates = [];
-//     const values = [];
-
-//     if (req.body?.title !== undefined) {
-//       const v = String(req.body.title).trim();
-//       if (v.length < 2 || v.length > 140) {
-//         res.status(400).json({ error: 'Product title must be 2-140 characters.' });
-//         return;
-//       }
-//       updates.push('title = ?');
-//       values.push(v);
-//     }
-//     if (req.body?.category !== undefined) {
-//       const v = String(req.body.category).trim();
-//       if (!['blouse', 'saree', 'household'].includes(v)) {
-//         res.status(400).json({ error: 'Category must be blouse, saree, or household.' });
-//         return;
-//       }
-//       updates.push('category = ?');
-//       values.push(v);
-//     }
-//     if (req.body?.productType !== undefined) {
-//       const v = String(req.body.productType).trim();
-//       if (v.length < 2 || v.length > 80) {
-//         res.status(400).json({ error: 'Product type / variety is required.' });
-//         return;
-//       }
-//       updates.push('product_type = ?');
-//       values.push(v);
-//     }
-
-//     const rawClothLength = req.body?.clothLength ?? req.body?.cloth_length;
-//     if (rawClothLength !== undefined) {
-//       const clothLength = String(rawClothLength).trim();
-//       const effectiveCategory =
-//         req.body?.category !== undefined ? String(req.body.category).trim() : 'blouse';
-//       if (effectiveCategory === 'blouse' && !['1m', '0.5m'].includes(clothLength)) {
-//         res.status(400).json({ error: 'Cloth length must be 1m or 0.5m.' });
-//         return;
-//       }
-//       updates.push('cloth_length = ?');
-//       values.push(effectiveCategory === 'blouse' ? clothLength : null);
-//     }
-
-//     if (req.body?.material !== undefined) {
-//       updates.push('material = ?');
-//       values.push(String(req.body.material).trim());
-//     }
-//     if (req.body?.description !== undefined) {
-//       const v = String(req.body.description).trim();
-//       if (v.length < 5 || v.length > 1000) {
-//         res.status(400).json({ error: 'Please provide a product description.' });
-//         return;
-//       }
-//       updates.push('description = ?');
-//       values.push(v);
-//     }
-//     if (req.body?.priceInr !== undefined) {
-//       const p = Math.round(Number(req.body.priceInr));
-//       if (!Number.isFinite(p) || p <= 0 || p > 10_000_000) {
-//         res.status(400).json({ error: 'Price must be a positive whole number.' });
-//         return;
-//       }
-//       updates.push('price_inr = ?');
-//       values.push(p);
-//     }
-//     if (req.body?.stockQuantity !== undefined) {
-//       const s = Math.round(Number(req.body.stockQuantity));
-//       if (!Number.isFinite(s) || s < 0 || s > 100_000) {
-//         res.status(400).json({ error: 'Stock quantity must be 0 or greater.' });
-//         return;
-//       }
-//       updates.push('stock_quantity = ?');
-//       values.push(s);
-//     }
-//     if (req.body?.imageUrl !== undefined) {
-//       const url = String(req.body.imageUrl).trim();
-//       if (!isSafeImageUrl(url)) {
-//         res.status(400).json({
-//           error: 'Please upload a valid JPG/PNG/WebP image (under 300KB) or provide an HTTPS image URL.',
-//         });
-//         return;
-//       }
-//       updates.push('image_url = ?');
-//       values.push(url);
-//     }
-//     if (req.body?.isActive !== undefined) {
-//       updates.push('is_active = ?');
-//       values.push(Boolean(req.body.isActive) ? 1 : 0);
-//     }
-
-//     if (updates.length === 0) {
-//       res.status(400).json({ error: 'No valid fields to update.' });
-//       return;
-//     }
-
-//     values.push(id);
-//     const [updRes] = await pool.query(
-//       `UPDATE products SET ${updates.join(', ')} WHERE id = ?`,
-//       values
-//     );
-//     if (updRes.affectedRows === 0) {
-//       res.status(404).json({ error: 'Product not found.' });
-//       return;
-//     }
-
-//     const [rows] = await pool.query(
-//       'SELECT * FROM products WHERE id = ? LIMIT 1',
-//       [id]
-//     );
-//     res.json({ product: rows[0] });
-//   } catch (error) {
-//     const message = error instanceof Error ? error.message : 'Failed to update product.';
-//     res.status(500).json({ error: message });
-//   }
-// });
 
 app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
   try {
@@ -1124,6 +841,12 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
       updates.push('image_url = ?');
       values.push(url);
     }
+
+    if (req.body?.isFeatured !== undefined) {
+      updates.push('is_featured = ?');
+      values.push([true, 1, 'true', '1'].includes(req.body.isFeatured) ? 1 : 0);
+    }
+
     if (req.body?.isActive !== undefined) {
       updates.push('is_active = ?');
       values.push(Boolean(req.body.isActive) ? 1 : 0);
