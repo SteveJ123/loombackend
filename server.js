@@ -14,6 +14,8 @@ import {
   verifyPasswordScrypt,
 } from './middleware/auth.js';
 import { isSmtpConfigured, isWhatsappApiConfigured } from './lib/notifications.js';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 
 dotenv.config();
 
@@ -986,45 +988,40 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
 });
 
 // user login
-import jsonwebtoken from 'jsonwebtoken';
-
 const JWT_SECRET = process.env.JWT_SECRET || 'change_this_in_production';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
-function createAuthRouter(pool) {
-  const router = express.Router();
+const mobileRegex = /^[6-9]\d{9}$/;
+const pincodeRegex = /^\d{6}$/;
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-  const mobileRegex = /^[6-9]\d{9}$/;
-  const pincodeRegex = /^\d{6}$/;
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function signToken(user) {
+  return jwt.sign(
+    { sub: user.id, email: user.email, role: user.role },
+    JWT_SECRET,
+    { expiresIn: JWT_EXPIRES_IN }
+  );
+}
 
-  function signToken(user) {
-    return jwt.sign(
-      { sub: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
-      { expiresIn: JWT_EXPIRES_IN }
-    );
-  }
-
-  function sanitizeUser(row) {
-    return {
-      id: row.id,
-      fullName: row.full_name,
-      mobileNumber: row.mobile_number,
-      email: row.email,
-      role: row.role,
-      address: {
-        addressLine1: row.address_line1,
-        city: row.city,
-        state: row.state,
-        pincode: row.pincode,
-      },
-      createdAt: row.created_at,
-    };
-  }
+function sanitizeUser_login(row) {
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    mobileNumber: row.mobile_number,
+    email: row.email,
+    role: row.role,
+    address: {
+      addressLine1: row.address_line1,
+      city: row.city,
+      state: row.state,
+      pincode: row.pincode,
+    },
+    createdAt: row.created_at,
+  };
+}
 
   // POST /api/auth/register
-  app.post('/register', async (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
     try {
       const fullName = String(req.body?.fullName || '').trim();
       const mobileNumber = String(req.body?.mobileNumber || '').trim();
@@ -1088,7 +1085,7 @@ function createAuthRouter(pool) {
         [insertResult.insertId]
       );
 
-      const user = sanitizeUser(rows[0]);
+      const user = sanitizeUser_login(rows[0]);
       const token = signToken(user);
 
       return res.status(201).json({
@@ -1106,7 +1103,7 @@ function createAuthRouter(pool) {
   });
 
   // POST /api/auth/login
-  app.post('/login', async (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     try {
       const email = String(req.body?.email || '').trim().toLowerCase();
       const password = String(req.body?.password || '');
@@ -1134,7 +1131,7 @@ function createAuthRouter(pool) {
         return res.status(401).json({ error: 'Invalid email or password.' });
       }
 
-      const user = sanitizeUser(row);
+      const user = sanitizeUser_login(row);
       const token = signToken(user);
 
       return res.json({
@@ -1147,8 +1144,6 @@ function createAuthRouter(pool) {
       return res.status(500).json({ error: message });
     }
   });
-}
-
   
 
 app.listen(PORT, () => {
