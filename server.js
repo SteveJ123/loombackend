@@ -985,6 +985,172 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
   }
 });
 
+// user login
+import jsonwebtoken from 'jsonwebtoken';
+
+const JWT_SECRET = process.env.JWT_SECRET || 'change_this_in_production';
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+
+function createAuthRouter(pool) {
+  const router = express.Router();
+
+  const mobileRegex = /^[6-9]\d{9}$/;
+  const pincodeRegex = /^\d{6}$/;
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  function signToken(user) {
+    return jwt.sign(
+      { sub: user.id, email: user.email, role: user.role },
+      JWT_SECRET,
+      { expiresIn: JWT_EXPIRES_IN }
+    );
+  }
+
+  function sanitizeUser(row) {
+    return {
+      id: row.id,
+      fullName: row.full_name,
+      mobileNumber: row.mobile_number,
+      email: row.email,
+      role: row.role,
+      address: {
+        addressLine1: row.address_line1,
+        city: row.city,
+        state: row.state,
+        pincode: row.pincode,
+      },
+      createdAt: row.created_at,
+    };
+  }
+
+  // POST /api/auth/register
+  app.post('/register', async (req, res) => {
+    try {
+      const fullName = String(req.body?.fullName || '').trim();
+      const mobileNumber = String(req.body?.mobileNumber || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+
+      const addr = req.body?.address || {};
+      const addressLine1 = String(addr.addressLine1 ?? req.body?.addressLine1 ?? '').trim();
+      const city = String(addr.city ?? req.body?.city ?? '').trim();
+      const state = String(addr.state ?? req.body?.state ?? '').trim();
+      const pincode = String(addr.pincode ?? req.body?.pincode ?? '').trim();
+
+      if (fullName.length < 2 || fullName.length > 140) {
+        return res.status(400).json({ error: 'Full name must be 2–140 characters.' });
+      }
+      if (!mobileRegex.test(mobileNumber)) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
+      }
+      if (!emailRegex.test(email)) {
+        return res.status(400).json({ error: 'Enter a valid email address.' });
+      }
+      if (password.length < 6 || password.length > 128) {
+        return res.status(400).json({ error: 'Password must be 6–128 characters.' });
+      }
+      if (addressLine1.length < 5 || addressLine1.length > 255) {
+        return res.status(400).json({ error: 'Street address must be at least 5 characters.' });
+      }
+      if (city.length < 2 || city.length > 100) {
+        return res.status(400).json({ error: 'City is required.' });
+      }
+      if (!pincodeRegex.test(pincode)) {
+        return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
+      }
+      if (state.length < 2 || state.length > 100) {
+        return res.status(400).json({ error: 'State is required.' });
+      }
+
+      const [existing] = await pool.query(
+        'SELECT id, email, mobile_number FROM users WHERE email = ? OR mobile_number = ? LIMIT 1',
+        [email, mobileNumber]
+      );
+
+      if (existing.length > 0) {
+        const conflictField =
+          existing[0].email === email ? 'Email is already registered.' : 'Mobile number is already registered.';
+        return res.status(409).json({ error: conflictField });
+      }
+
+      const passwordHash = await bcrypt.hash(password, 12);
+
+      const [insertResult] = await pool.query(
+        `INSERT INTO users
+          (full_name, mobile_number, email, password_hash, role, address_line1, city, state, pincode, is_active)
+         VALUES (?, ?, ?, ?, 'customer', ?, ?, ?, ?, 1)`,
+        [fullName, mobileNumber, email, passwordHash, addressLine1, city, state, pincode]
+      );
+
+      const [rows] = await pool.query(
+        `SELECT id, full_name, mobile_number, email, role, address_line1, city, state, pincode, created_at
+         FROM users WHERE id = ? LIMIT 1`,
+        [insertResult.insertId]
+      );
+
+      const user = sanitizeUser(rows[0]);
+      const token = signToken(user);
+
+      return res.status(201).json({
+        success: true,
+        token,
+        user,
+      });
+    } catch (error) {
+      if (error && error.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ error: 'Account with this email or mobile number already exists.' });
+      }
+      const message = error instanceof Error ? error.message : 'Registration failed.';
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // POST /api/auth/login
+  app.post('/login', async (req, res) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+
+      if (!emailRegex.test(email) || !password) {
+        return res.status(400).json({ error: 'Email and password are required.' });
+      }
+
+      const [rows] = await pool.query(
+        `SELECT id, full_name, mobile_number, email, password_hash, role,
+                address_line1, city, state, pincode, is_active, created_at
+         FROM users
+         WHERE email = ?
+         LIMIT 1`,
+        [email]
+      );
+
+      if (!rows.length || !rows[0].is_active) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      const row = rows[0];
+      const matches = await bcrypt.compare(password, row.password_hash);
+      if (!matches) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      const user = sanitizeUser(row);
+      const token = signToken(user);
+
+      return res.json({
+        success: true,
+        token,
+        user,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Login failed.';
+      return res.status(500).json({ error: message });
+    }
+  });
+}
+
+  
+
 app.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);
 });
