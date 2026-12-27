@@ -33,7 +33,7 @@ app.use((_req, res, next) => {
 });
 
 const allowedOrigins = [
-  'https://loom.younghappyandhealthy.com',
+  'https://glowing-mintcream-caterpillar-70.hostingersite.com',
   'http://localhost:4200',
   'http://127.0.0.1:4200',
 ];
