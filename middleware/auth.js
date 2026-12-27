@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
 
 const SECRET = process.env['SESSION_SECRET'] || 'dev-secret-change-me';
 
@@ -56,22 +57,98 @@ export async function isFirebaseUserAdmin(_decodedToken) {
   return false;
 }
 
+// export function requireAuth(req, res, next) {
+//   const authHeader = req.headers.authorization;
+//   if (!authHeader?.startsWith('Bearer ')) {
+//     res.status(401).json({ error: 'Unauthorized' });
+//     return;
+//   }
+//   const payload = verifyPayload(authHeader.slice('Bearer '.length).trim());
+//   if (!payload || typeof payload.uid !== 'string') {
+//     res.status(401).json({ error: 'Invalid or expired token' });
+//     return;
+//   }
+//   req.user = {
+//     uid: payload.uid,
+//     email: typeof payload.email === 'string' ? payload.email : undefined,
+//     name: typeof payload.name === 'string' ? payload.name : undefined,
+//   };
+//   next();
+// }
+
+// export function requireAuth(req, res, next) {
+//   const authHeader = req.headers.authorization;
+//   if (!authHeader?.startsWith('Bearer ')) {
+//     res.status(401).json({ error: 'Unauthorized' });
+//     return;
+//   }
+
+//   const token = authHeader.slice('Bearer '.length).trim();
+
+//   // 1. Try custom/legacy payload verifier if your app still uses it
+//   let payload = typeof verifyPayload === 'function' ? verifyPayload(token) : null;
+
+//   // 2. Fallback to JWT signed by /api/auth/login
+//   if (!payload) {
+//     try {
+//       payload = jwt.verify(token, JWT_SECRET);
+//     } catch {
+//       res.status(401).json({ error: 'Invalid or expired token' });
+//       return;
+//     }
+//   }
+
+//   const rawUid = payload?.uid ?? payload?.sub;
+//   if (rawUid === undefined || rawUid === null || String(rawUid).trim() === '') {
+//     res.status(401).json({ error: 'Invalid or expired token' });
+//     return;
+//   }
+
+//   req.user = {
+//     uid: String(rawUid),
+//     email: typeof payload.email === 'string' ? payload.email : undefined,
+//     name: typeof payload.name === 'string' ? payload.name : undefined,
+//     role: typeof payload.role === 'string' ? payload.role : undefined,
+//   };
+
+//   next();
+// }
+
+function getJwtSecret() {
+  return process.env.JWT_SECRET || 'change_this_in_production';
+}
+
 export function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
-  const payload = verifyPayload(authHeader.slice('Bearer '.length).trim());
-  if (!payload || typeof payload.uid !== 'string') {
+
+  const token = authHeader.slice('Bearer '.length).trim();
+
+  let payload;
+  try {
+    payload = jwt.verify(token, getJwtSecret());
+  } catch (err) {
+    console.error('Auth JWT verify error:', err?.name, err?.message);
     res.status(401).json({ error: 'Invalid or expired token' });
     return;
   }
+
+  const rawUid = payload?.uid ?? payload?.sub;
+  if (rawUid === undefined || rawUid === null || String(rawUid).trim() === '') {
+    res.status(401).json({ error: 'Invalid or expired token' });
+    return;
+  }
+
   req.user = {
-    uid: payload.uid,
+    uid: String(rawUid),
     email: typeof payload.email === 'string' ? payload.email : undefined,
     name: typeof payload.name === 'string' ? payload.name : undefined,
+    role: typeof payload.role === 'string' ? payload.role : undefined,
   };
+
   next();
 }
 

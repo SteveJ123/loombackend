@@ -16,6 +16,7 @@ import {
 import { isSmtpConfigured, isWhatsappApiConfigured } from './lib/notifications.js';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import Razorpay from 'razorpay';
 
 dotenv.config();
 
@@ -899,7 +900,7 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
   }
 });
 
-app.get('/api/admin/products/:id',  async (req, res) => {
+app.get('/api/admin/products/:id', async (req, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -1020,131 +1021,354 @@ function sanitizeUser_login(row) {
   };
 }
 
-  // POST /api/auth/register
-  app.post('/api/auth/register', async (req, res) => {
-    try {
-      const fullName = String(req.body?.fullName || '').trim();
-      const mobileNumber = String(req.body?.mobileNumber || '').trim();
-      const email = String(req.body?.email || '').trim().toLowerCase();
-      const password = String(req.body?.password || '');
+// POST /api/auth/register
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const fullName = String(req.body?.fullName || '').trim();
+    const mobileNumber = String(req.body?.mobileNumber || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
 
-      const addr = req.body?.address || {};
-      const addressLine1 = String(addr.addressLine1 ?? req.body?.addressLine1 ?? '').trim();
-      const city = String(addr.city ?? req.body?.city ?? '').trim();
-      const state = String(addr.state ?? req.body?.state ?? '').trim();
-      const pincode = String(addr.pincode ?? req.body?.pincode ?? '').trim();
+    const addr = req.body?.address || {};
+    const addressLine1 = String(addr.addressLine1 ?? req.body?.addressLine1 ?? '').trim();
+    const city = String(addr.city ?? req.body?.city ?? '').trim();
+    const state = String(addr.state ?? req.body?.state ?? '').trim();
+    const pincode = String(addr.pincode ?? req.body?.pincode ?? '').trim();
 
-      if (fullName.length < 2 || fullName.length > 140) {
-        return res.status(400).json({ error: 'Full name must be 2–140 characters.' });
-      }
-      if (!mobileRegex.test(mobileNumber)) {
-        return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
-      }
-      if (!emailRegex.test(email)) {
-        return res.status(400).json({ error: 'Enter a valid email address.' });
-      }
-      if (password.length < 6 || password.length > 128) {
-        return res.status(400).json({ error: 'Password must be 6–128 characters.' });
-      }
-      if (addressLine1.length < 5 || addressLine1.length > 255) {
-        return res.status(400).json({ error: 'Street address must be at least 5 characters.' });
-      }
-      if (city.length < 2 || city.length > 100) {
-        return res.status(400).json({ error: 'City is required.' });
-      }
-      if (!pincodeRegex.test(pincode)) {
-        return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
-      }
-      if (state.length < 2 || state.length > 100) {
-        return res.status(400).json({ error: 'State is required.' });
-      }
+    if (fullName.length < 2 || fullName.length > 140) {
+      return res.status(400).json({ error: 'Full name must be 2–140 characters.' });
+    }
+    if (!mobileRegex.test(mobileNumber)) {
+      return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
+    }
+    if (!emailRegex.test(email)) {
+      return res.status(400).json({ error: 'Enter a valid email address.' });
+    }
+    if (password.length < 6 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be 6–128 characters.' });
+    }
+    if (addressLine1.length < 5 || addressLine1.length > 255) {
+      return res.status(400).json({ error: 'Street address must be at least 5 characters.' });
+    }
+    if (city.length < 2 || city.length > 100) {
+      return res.status(400).json({ error: 'City is required.' });
+    }
+    if (!pincodeRegex.test(pincode)) {
+      return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
+    }
+    if (state.length < 2 || state.length > 100) {
+      return res.status(400).json({ error: 'State is required.' });
+    }
 
-      const [existing] = await pool.query(
-        'SELECT id, email, mobile_number FROM users WHERE email = ? OR mobile_number = ? LIMIT 1',
-        [email, mobileNumber]
-      );
+    const [existing] = await pool.query(
+      'SELECT id, email, mobile_number FROM users WHERE email = ? OR mobile_number = ? LIMIT 1',
+      [email, mobileNumber]
+    );
 
-      if (existing.length > 0) {
-        const conflictField =
-          existing[0].email === email ? 'Email is already registered.' : 'Mobile number is already registered.';
-        return res.status(409).json({ error: conflictField });
-      }
+    if (existing.length > 0) {
+      const conflictField =
+        existing[0].email === email ? 'Email is already registered.' : 'Mobile number is already registered.';
+      return res.status(409).json({ error: conflictField });
+    }
 
-      const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await bcrypt.hash(password, 12);
 
-      const [insertResult] = await pool.query(
-        `INSERT INTO users
+    const [insertResult] = await pool.query(
+      `INSERT INTO users
           (full_name, mobile_number, email, password_hash, role, address_line1, city, state, pincode, is_active)
          VALUES (?, ?, ?, ?, 'customer', ?, ?, ?, ?, 1)`,
-        [fullName, mobileNumber, email, passwordHash, addressLine1, city, state, pincode]
-      );
+      [fullName, mobileNumber, email, passwordHash, addressLine1, city, state, pincode]
+    );
 
-      const [rows] = await pool.query(
-        `SELECT id, full_name, mobile_number, email, role, address_line1, city, state, pincode, created_at
+    const [rows] = await pool.query(
+      `SELECT id, full_name, mobile_number, email, role, address_line1, city, state, pincode, created_at
          FROM users WHERE id = ? LIMIT 1`,
-        [insertResult.insertId]
-      );
+      [insertResult.insertId]
+    );
 
-      const user = sanitizeUser_login(rows[0]);
-      const token = signToken(user);
+    const user = sanitizeUser_login(rows[0]);
+    const token = signToken(user);
 
-      return res.status(201).json({
-        success: true,
-        token,
-        user,
-      });
-    } catch (error) {
-      if (error && error.code === 'ER_DUP_ENTRY') {
-        return res.status(409).json({ error: 'Account with this email or mobile number already exists.' });
-      }
-      const message = error instanceof Error ? error.message : 'Registration failed.';
-      return res.status(500).json({ error: message });
+    return res.status(201).json({
+      success: true,
+      token,
+      user,
+    });
+  } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'Account with this email or mobile number already exists.' });
     }
-  });
+    const message = error instanceof Error ? error.message : 'Registration failed.';
+    return res.status(500).json({ error: message });
+  }
+});
 
-  // POST /api/auth/login
-  app.post('/api/auth/login', async (req, res) => {
-    try {
-      const email = String(req.body?.email || '').trim().toLowerCase();
-      const password = String(req.body?.password || '');
+// POST /api/auth/login
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
 
-      if (!emailRegex.test(email) || !password) {
-        return res.status(400).json({ error: 'Email and password are required.' });
-      }
+    if (!emailRegex.test(email) || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
 
-      const [rows] = await pool.query(
-        `SELECT id, full_name, mobile_number, email, password_hash, role,
+    const [rows] = await pool.query(
+      `SELECT id, full_name, mobile_number, email, password_hash, role,
                 address_line1, city, state, pincode, is_active, created_at
          FROM users
          WHERE email = ?
          LIMIT 1`,
-        [email]
-      );
+      [email]
+    );
 
-      if (!rows.length || !rows[0].is_active) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-
-      const row = rows[0];
-      const matches = await bcrypt.compare(password, row.password_hash);
-      if (!matches) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-
-      const user = sanitizeUser_login(row);
-      const token = signToken(user);
-
-      return res.json({
-        success: true,
-        token,
-        user,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Login failed.';
-      return res.status(500).json({ error: message });
+    if (!rows.length || !rows[0].is_active) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
-  });
-  
+
+    const row = rows[0];
+    const matches = await bcrypt.compare(password, row.password_hash);
+    if (!matches) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    const user = sanitizeUser_login(row);
+    const token = signToken(user);
+
+    return res.json({
+      success: true,
+      token,
+      user,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Login failed.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+
+
+const razorpay =
+  process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
+    ? new Razorpay({
+      key_id: process.env.RAZORPAY_KEY_ID,
+      key_secret: process.env.RAZORPAY_KEY_SECRET,
+    })
+    : null;
+
+// Step 1: Validate items from DB, create pending order + order_items, create Razorpay order
+app.post('/api/payments/create-order', requireAuth, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    if (!razorpay) {
+      res.status(500).json({ error: 'Razorpay is not configured on the server.' });
+      return;
+    }
+
+    const uid = req.user.uid;
+    const authEmail = req.user.email ?? '';
+    const customerName = String(req.body?.customerName || '').trim();
+    const customerEmail = String(req.body?.customerEmail || authEmail).trim().toLowerCase();
+    const customerMobile = String(req.body?.customerMobile || '').trim();
+    const shippingAddress = String(req.body?.shippingAddress || '').trim();
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (customerName.length < 2 || !EMAIL_RE.test(customerEmail) || !MOBILE_RE.test(customerMobile)) {
+      res.status(400).json({ error: 'Valid customer name, email, and mobile number are required.' });
+      return;
+    }
+    if (shippingAddress.length < 10 || items.length === 0 || items.length > 30) {
+      res.status(400).json({ error: 'Shipping address and at least one cart item are required.' });
+      return;
+    }
+
+    await conn.beginTransaction();
+
+    let totalInr = 0;
+    const lineItems = [];
+
+    for (const rawItem of items) {
+      const productId = Number(rawItem?.productId);
+      const quantity = Number(rawItem?.quantity);
+      if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+        await conn.rollback();
+        res.status(400).json({ error: 'Invalid item or quantity in bag.' });
+        return;
+      }
+
+      const [prodRows] = await conn.query(
+        'SELECT id, title, price_inr, stock_quantity, is_active FROM products WHERE id = ? FOR UPDATE',
+        [productId]
+      );
+      const product = prodRows[0];
+      if (!product || !product.is_active) {
+        await conn.rollback();
+        res.status(400).json({ error: `Product #${productId} is unavailable.` });
+        return;
+      }
+      if (Number(product.stock_quantity) < quantity) {
+        await conn.rollback();
+        res.status(409).json({ error: `Insufficient stock for "${product.title}".` });
+        return;
+      }
+
+      const unitPrice = Number(product.price_inr);
+      totalInr += unitPrice * quantity;
+      lineItems.push({ productId, title: String(product.title), priceInr: unitPrice, quantity });
+    }
+
+    const [orderRes] = await conn.query(
+      `INSERT INTO orders
+        (firebase_uid, firebase_email, customer_name, customer_email, customer_mobile,
+         shipping_address, total_inr, status, payment_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'pending')`,
+      [uid, authEmail, customerName, customerEmail, customerMobile, shippingAddress, totalInr]
+    );
+    const orderId = orderRes.insertId;
+
+    for (const li of lineItems) {
+      await conn.query(
+        `INSERT INTO order_items (order_id, product_id, title_snapshot, price_inr_snapshot, quantity)
+         VALUES (?, ?, ?, ?, ?)`,
+        [orderId, li.productId, li.title, li.priceInr, li.quantity]
+      );
+    }
+
+    const rzpOrder = await razorpay.orders.create({
+      amount: Math.round(totalInr * 100), // INR -> paise
+      currency: 'INR',
+      receipt: `cvr_order_${orderId}`,
+      notes: {
+        orderId: String(orderId),
+        customerEmail,
+        itemCount: String(lineItems.length),
+      },
+    });
+
+    await conn.query(
+      'UPDATE orders SET razorpay_order_id = ? WHERE id = ?',
+      [rzpOrder.id, orderId]
+    );
+
+    await conn.commit();
+
+    res.status(201).json({
+      success: true,
+      key_id: process.env.RAZORPAY_KEY_ID,
+      order_id: rzpOrder.id,
+      amount: rzpOrder.amount,
+      currency: rzpOrder.currency,
+      dbOrderId: orderId,
+      items: lineItems,
+    });
+  } catch (error) {
+    await conn.rollback();
+    const message = error instanceof Error ? error.message : 'Failed to initialize payment.';
+    res.status(500).json({ error: message });
+  } finally {
+    conn.release();
+  }
+});
+
+// Step 2: Verify Razorpay signature, decrement stock atomically, and mark order paid
+app.post('/api/payments/verify', requireAuth, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const razorpayOrderId = String(req.body?.razorpay_order_id || '').trim();
+    const razorpayPaymentId = String(req.body?.razorpay_payment_id || '').trim();
+    const razorpaySignature = String(req.body?.razorpay_signature || '').trim();
+
+    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      res.status(400).json({ success: false, error: 'Missing payment verification parameters.' });
+      return;
+    }
+
+    const secret = process.env.RAZORPAY_KEY_SECRET || '';
+    const expectedSignature = crypto
+      .createHmac('sha256', secret)
+      .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+      .digest('hex');
+
+    const valid =
+      expectedSignature.length === razorpaySignature.length &&
+      crypto.timingSafeEqual(Buffer.from(expectedSignature), Buffer.from(razorpaySignature));
+
+    if (!valid) {
+      await pool.query(
+        `UPDATE orders SET payment_status = 'failed' WHERE razorpay_order_id = ?`,
+        [razorpayOrderId]
+      );
+      res.status(400).json({ success: false, error: 'Invalid payment signature.' });
+      return;
+    }
+
+    await conn.beginTransaction();
+
+    const [orderRows] = await conn.query(
+      'SELECT * FROM orders WHERE razorpay_order_id = ? FOR UPDATE',
+      [razorpayOrderId]
+    );
+    const order = orderRows[0];
+    if (!order) {
+      await conn.rollback();
+      res.status(404).json({ success: false, error: 'Order not found.' });
+      return;
+    }
+
+    if (order.payment_status === 'paid') {
+      await conn.commit();
+      res.json({ success: true, orderId: order.id, alreadyVerified: true });
+      return;
+    }
+
+    const [orderItems] = await conn.query(
+      'SELECT product_id, quantity, title_snapshot FROM order_items WHERE order_id = ?',
+      [order.id]
+    );
+
+    for (const item of orderItems) {
+      const [prodRows] = await conn.query(
+        'SELECT stock_quantity FROM products WHERE id = ? FOR UPDATE',
+        [item.product_id]
+      );
+      const stock = Number(prodRows[0]?.stock_quantity ?? 0);
+      if (stock < Number(item.quantity)) {
+        await conn.rollback();
+        res.status(409).json({ success: false, error: `Insufficient stock for ${item.title_snapshot}.` });
+        return;
+      }
+      await conn.query(
+        'UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?',
+        [item.quantity, item.product_id]
+      );
+    }
+
+    await conn.query(
+      `UPDATE orders
+       SET payment_status = 'paid',
+           status = 'confirmed',
+           razorpay_payment_id = ?
+       WHERE id = ?`,
+      [razorpayPaymentId, order.id]
+    );
+
+    await conn.query(
+      'INSERT INTO admin_notifications (order_id, message) VALUES (?, ?)',
+      [order.id, `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`]
+    );
+
+    await conn.commit();
+    res.json({ success: true, orderId: order.id, paymentId: razorpayPaymentId });
+  } catch (error) {
+    await conn.rollback();
+    const message = error instanceof Error ? error.message : 'Payment verification failed.';
+    res.status(500).json({ success: false, error: message });
+  } finally {
+    conn.release();
+  }
+});
+
+
 
 app.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);
