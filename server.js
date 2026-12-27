@@ -1368,6 +1368,124 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
   }
 });
 
+// Add to server.js (uses existing `requireAuth` and `pool`)
+async function listPurchasesForUser(uid) {
+  const [orders] = await pool.query(
+    `SELECT
+       o.id,
+       o.firebase_uid,
+       o.customer_name,
+       o.customer_email,
+       o.customer_mobile,
+       o.shipping_address,
+       o.total_inr,
+       o.status,
+       o.payment_status,
+       o.razorpay_order_id,
+       o.razorpay_payment_id,
+       o.created_at
+     FROM orders o
+     WHERE o.firebase_uid = ?
+     ORDER BY o.created_at DESC`,
+    [uid]
+  );
+
+  if (!orders.length) return [];
+
+  const orderIds = orders.map((o) => o.id);
+  const placeholders = orderIds.map(() => '?').join(',');
+
+  const [items] = await pool.query(
+    `SELECT
+       oi.id,
+       oi.order_id,
+       oi.product_id,
+       oi.title_snapshot,
+       oi.price_inr_snapshot,
+       oi.quantity,
+       p.image_url,
+       p.category
+     FROM order_items oi
+     LEFT JOIN products p ON p.id = oi.product_id
+     WHERE oi.order_id IN (${placeholders})
+     ORDER BY oi.id ASC`,
+    orderIds
+  );
+
+  const itemsByOrder = new Map();
+  for (const item of items) {
+    const bucket = itemsByOrder.get(item.order_id) ?? [];
+    bucket.push({
+      id: item.id,
+      productId: item.product_id,
+      title: item.title_snapshot,
+      priceInr: Number(item.price_inr_snapshot),
+      quantity: Number(item.quantity),
+      imageUrl: item.image_url ?? null,
+      category: item.category ?? null,
+    });
+    itemsByOrder.set(item.order_id, bucket);
+  }
+
+  return orders.map((o) => ({
+    id: o.id,
+    customerName: o.customer_name,
+    customerEmail: o.customer_email,
+    customerMobile: o.customer_mobile,
+    shippingAddress: o.shipping_address,
+    totalInr: Number(o.total_inr),
+    status: o.status,
+    paymentStatus: o.payment_status ?? (o.razorpay_payment_id ? 'paid' : 'confirmed'),
+    razorpayOrderId: o.razorpay_order_id ?? null,
+    razorpayPaymentId: o.razorpay_payment_id ?? null,
+    createdAt: o.created_at,
+    items: itemsByOrder.get(o.id) ?? [],
+  }));
+}
+
+// Current user's purchases & transaction history
+app.get('/api/me/purchases', requireAuth, async (req, res) => {
+  try {
+    const purchases = await listPurchasesForUser(req.user.uid);
+    const totalSpentInr = purchases
+      .filter((p) => p.paymentStatus === 'paid' || p.status === 'delivered')
+      .reduce((sum, p) => sum + p.totalInr, 0);
+
+    res.json({
+      purchases,
+      summary: {
+        orderCount: purchases.length,
+        totalSpentInr,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to load purchases.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// Single purchase receipt for the authenticated user (prevents IDOR)
+app.get('/api/me/purchases/:orderId', requireAuth, async (req, res) => {
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+
+    const purchases = await listPurchasesForUser(req.user.uid);
+    const purchase = purchases.find((p) => p.id === orderId);
+    if (!purchase) {
+      res.status(404).json({ error: 'Purchase not found.' });
+      return;
+    }
+
+    res.json({ purchase });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to load purchase.';
+    res.status(500).json({ error: message });
+  }
+});
 
 
 app.listen(PORT, () => {
