@@ -308,60 +308,125 @@ app.post('/api/contact', async (req, res) => {
   }
 });
 
-// Authenticated Customer Profile & Order History
-app.get('/api/me', requireAuth, async (req, res) => {
+
+app.get('/api/me', requireCustomer, async (req, res) => {
   try {
-    const uid = req.user.uid;
-    const email = req.user.email ?? '';
-    const name = typeof req.user.name === 'string' ? req.user.name : '';
-    const user = await getOrCreateUser(uid, email, name);
-    const myOrders = await listOrdersForUser(uid);
-    const isAdmin = await isFirebaseUserAdmin(req.user);
-    res.json({ user, orders: myOrders, isAdmin });
+    const row = await findActiveUser(req.userId);
+    if (!row) return res.status(404).json({ error: 'Account not found.' });
+
+    const orders = await listOrdersForUser(String(req.userId));
+    res.json({
+      user: sanitizeUser_login(row),
+      orders,
+      isAdmin: row.role === 'admin',
+    });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to load profile.';
-    res.status(500).json({ error: message });
+    console.error(error);
+    res.status(500).json({ error: 'Failed to load profile.' });
   }
 });
 
-app.put('/api/me/profile', requireAuth, async (req, res) => {
+app.put('/api/me', requireCustomer, async (req, res) => {
   try {
-    const uid = req.user.uid;
-    const email = req.user.email ?? '';
-    const name = String(req.body?.name || '').trim();
-    const mobileNumber = String(req.body?.mobileNumber || '').trim();
-    const defaultAddress = String(req.body?.defaultAddress || '').trim();
+    const clean = (key) => String(req.body?.[key] ?? '').trim();
+    const fullName = clean('fullName');
+    const mobileNumber = clean('mobileNumber');
+    const addressLine1 = clean('addressLine1');
+    const city = clean('city');
+    const state = clean('state');
+    const pincode = clean('pincode');
 
-    if (name.length < 2 || name.length > 120) {
-      res.status(400).json({ error: 'Please provide your full name.' });
-      return;
+    if (fullName.length < 2 || fullName.length > 140) {
+      return res.status(400).json({ error: 'Full name must be 2–140 characters.' });
     }
-    if (!MOBILE_RE.test(mobileNumber)) {
-      res.status(400).json({ error: 'Please enter a valid 8-15 digit mobile number.' });
-      return;
+    if (!mobileRegex.test(mobileNumber)) {
+      return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
     }
-    if (defaultAddress.length > 500) {
-      res.status(400).json({ error: 'Address is too long.' });
-      return;
+    if (addressLine1.length < 5 || addressLine1.length > 255) {
+      return res.status(400).json({ error: 'Street address must be 5–255 characters.' });
+    }
+    if (city.length < 2 || city.length > 100) {
+      return res.status(400).json({ error: 'City is required.' });
+    }
+    if (state.length < 2 || state.length > 100) {
+      return res.status(400).json({ error: 'State is required.' });
+    }
+    if (!pincodeRegex.test(pincode)) {
+      return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
     }
 
-    await getOrCreateUser(uid, email, name);
+    if (!(await findActiveUser(req.userId))) {
+      return res.status(404).json({ error: 'Account not found.' });
+    }
+
     await pool.query(
       `UPDATE users
-       SET name = ?, mobile_number = ?, default_address = ?
-       WHERE uid = ?`,
-      [name, mobileNumber, defaultAddress, uid]
+       SET full_name = ?, mobile_number = ?, address_line1 = ?, city = ?, state = ?, pincode = ?
+       WHERE id = ?`,
+      [fullName, mobileNumber, addressLine1, city, state, pincode, req.userId]
     );
-    const [rows] = await pool.query(
-      'SELECT * FROM users WHERE uid = ? LIMIT 1',
-      [uid]
-    );
-    res.json({ user: sanitizeUser(rows[0]) });
+
+    res.json({ user: sanitizeUser_login(await findActiveUser(req.userId)) });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to save profile.';
-    res.status(500).json({ error: message });
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'Mobile number is already registered.' });
+    }
+    console.error(error);
+    res.status(500).json({ error: 'Failed to save profile.' });
   }
 });
+
+app.delete('/api/me', requireCustomer, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const user = await findActiveUser(req.userId);
+    if (!user) {
+      return res.status(404).json({ error: 'Account not found.' });
+    }
+
+    // Optional: require password confirmation for account deletion
+    const password = String(req.body?.password ?? '');
+    if (user.password_hash) {
+      if (!password) {
+        return res.status(400).json({ error: 'Password is required to delete your account.' });
+      }
+      const matches = await bcrypt.compare(password, user.password_hash);
+      if (!matches) {
+        return res.status(401).json({ error: 'Invalid password.' });
+      }
+    }
+
+    await conn.beginTransaction();
+
+    // Soft-deactivate and clear credentials/PII so the account cannot log in
+    // or re-register cleanly while keeping historical orders intact.
+    const anonymizedEmail = `deleted_${req.userId}_${Date.now()}@deleted.local`;
+    await conn.query(
+      `UPDATE users
+       SET is_active = 0,
+           email = ?,
+           mobile_number = NULL,
+           password_hash = NULL,
+           address_line1 = '',
+           city = '',
+           state = '',
+           pincode = '',
+           deleted_at = NOW()
+       WHERE id = ? AND is_active = 1`,
+      [anonymizedEmail, req.userId]
+    );
+
+    await conn.commit();
+    return res.json({ success: true, deleted: true });
+  } catch (error) {
+    await conn.rollback();
+    console.error(error);
+    return res.status(500).json({ error: 'Failed to delete profile.' });
+  } finally {
+    conn.release();
+  }
+});
+
 
 // Authenticated Purchase / Order Placement (Transactional Stock Decrement + Admin Notification)
 app.post('/api/orders', requireAuth, async (req, res) => {
@@ -1487,6 +1552,91 @@ app.get('/api/me/purchases/:orderId', requireAuth, async (req, res) => {
   }
 });
 
+// Paste into server.js below signToken() / sanitizeUser_login() and above app.listen().
+// Uses your existing: app, pool, jwt, bcrypt, JWT_SECRET, mobileRegex, pincodeRegex, sanitizeUser_login
+
+// Verifies the token issued by /api/auth/register and /api/auth/login
+function requireCustomer(req, res, next) {
+  const [scheme, token] = String(req.headers.authorization || '').split(' ');
+  if (scheme !== 'Bearer' || !token) return res.status(401).json({ error: 'Please sign in.' });
+  try {
+    req.userId = jwt.verify(token, JWT_SECRET).sub;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Session expired. Please sign in again.' });
+  }
+}
+
+async function findActiveUser(id) {
+  const [rows] = await pool.query('SELECT * FROM users WHERE id = ? AND is_active = 1 LIMIT 1', [id]);
+  return rows[0] ?? null;
+}
+
+app.get('/api/account/profile', requireCustomer, async (req, res) => {
+  try {
+    const row = await findActiveUser(req.userId);
+    if (!row) return res.status(404).json({ error: 'Account not found.' });
+    res.json({ user: sanitizeUser_login(row) });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to load profile.' });
+  }
+});
+
+app.put('/api/account/profile', requireCustomer, async (req, res) => {
+  try {
+    const clean = (key) => String(req.body?.[key] ?? '').trim();
+    const fullName = clean('fullName');
+    const mobileNumber = clean('mobileNumber');
+    const addressLine1 = clean('addressLine1');
+    const city = clean('city');
+    const state = clean('state');
+    const pincode = clean('pincode');
+
+    if (fullName.length < 2 || fullName.length > 140) return res.status(400).json({ error: 'Full name must be 2–140 characters.' });
+    if (!mobileRegex.test(mobileNumber)) return res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
+    if (addressLine1.length < 5 || addressLine1.length > 255) return res.status(400).json({ error: 'Street address must be 5–255 characters.' });
+    if (city.length < 2 || city.length > 100) return res.status(400).json({ error: 'City is required.' });
+    if (state.length < 2 || state.length > 100) return res.status(400).json({ error: 'State is required.' });
+    if (!pincodeRegex.test(pincode)) return res.status(400).json({ error: 'Enter a valid 6-digit PIN code.' });
+
+    if (!(await findActiveUser(req.userId))) return res.status(404).json({ error: 'Account not found.' });
+
+    await pool.query(
+      `UPDATE users SET full_name = ?, mobile_number = ?, address_line1 = ?, city = ?, state = ?, pincode = ?
+       WHERE id = ?`,
+      [fullName, mobileNumber, addressLine1, city, state, pincode, req.userId]
+    );
+    res.json({ user: sanitizeUser_login(await findActiveUser(req.userId)) });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'Mobile number is already registered.' });
+    console.error(error);
+    res.status(500).json({ error: 'Failed to update profile.' });
+  }
+});
+
+// Removes personal details and disables login, keeping the row so past records stay intact
+app.delete('/api/account/profile', requireCustomer, async (req, res) => {
+  try {
+    const row = await findActiveUser(req.userId);
+    if (!row) return res.status(404).json({ error: 'Account not found.' });
+    if (row.role !== 'customer') return res.status(403).json({ error: 'This account cannot be deleted here.' });
+
+    const matches = await bcrypt.compare(String(req.body?.password || ''), row.password_hash);
+    if (!matches) return res.status(400).json({ error: 'Incorrect password.' });
+
+    await pool.query(
+      `UPDATE users SET full_name = 'Deleted user', email = ?, mobile_number = ?, password_hash = '',
+         address_line1 = '', city = '', state = '', pincode = '', is_active = 0
+       WHERE id = ?`,
+      [`deleted_${row.id}@deleted.invalid`, `del${row.id}`, row.id]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Failed to delete account.' });
+  }
+});
 
 app.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);
