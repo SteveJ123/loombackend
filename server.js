@@ -13,7 +13,7 @@ import {
   verifyAdminSessionToken,
   verifyPasswordScrypt,
 } from './middleware/auth.js';
-import { isSmtpConfigured, isWhatsappApiConfigured } from './lib/notifications.js';
+import { isSmtpConfigured, isWhatsappApiConfigured, sendOrderNotifications } from './lib/notifications.js';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import Razorpay from 'razorpay';
@@ -33,7 +33,8 @@ app.use((_req, res, next) => {
 });
 
 const allowedOrigins = [
-  'https://glowing-mintcream-caterpillar-70.hostingersite.com',
+  'https://crfashionclubembroidery.com',
+    'https://www.crfashionclubembroidery.com',  
   'http://localhost:4200',
   'http://127.0.0.1:4200',
 ];
@@ -1023,22 +1024,92 @@ app.get('/api/products/by-title', async (req, res) => {
 });
 
 
+// app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
+//   try {
+//     const id = Number(req.params.id);
+//     const status = String(req.body?.status || '').trim();
+//     if (!Number.isInteger(id) || id <= 0) {
+//       res.status(400).json({ error: 'Invalid order ID.' });
+//       return;
+//     }
+//     if (!['confirmed', 'packed', 'shipped', 'delivered'].includes(status)) {
+//       res.status(400).json({ error: 'Invalid order status.' });
+//       return;
+//     }
+
+//     const [updRes] = await pool.query(
+//       'UPDATE orders SET status = ? WHERE id = ?',
+//       [status, id]
+//     );
+//     if (updRes.affectedRows === 0) {
+//       res.status(404).json({ error: 'Order not found.' });
+//       return;
+//     }
+
+//     const [rows] = await pool.query('SELECT * FROM orders WHERE id = ? LIMIT 1', [id]);
+//     res.json({ order: rows[0] });
+//   } catch (error) {
+//     const message = error instanceof Error ? error.message : 'Failed to update order.';
+//     res.status(500).json({ error: message });
+//   }
+// });
+
+// user login
+
 app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
   try {
     const id = Number(req.params.id);
-    const status = String(req.body?.status || '').trim();
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid order ID.' });
       return;
     }
-    if (!['confirmed', 'packed', 'shipped', 'delivered'].includes(status)) {
+
+    const status = String(req.body?.status || '').trim();
+    const validStatuses = ['confirmed', 'packed', 'shipped', 'delivered'];
+    if (status && !validStatuses.includes(status)) {
       res.status(400).json({ error: 'Invalid order status.' });
       return;
     }
 
+    const courierName =
+      req.body?.courierName !== undefined ? String(req.body.courierName).trim() : undefined;
+    const trackingNumber =
+      req.body?.trackingNumber !== undefined ? String(req.body.trackingNumber).trim() : undefined;
+    const trackingUrl =
+      req.body?.trackingUrl !== undefined ? String(req.body.trackingUrl).trim() : undefined;
+
+    const updates = [];
+    const params = [];
+
+    if (status) {
+      updates.push('status = ?');
+      params.push(status);
+      if (status === 'shipped') {
+        updates.push('couriered_at = COALESCE(couriered_at, NOW())');
+      }
+    }
+    if (courierName !== undefined) {
+      updates.push('courier_name = ?');
+      params.push(courierName || null);
+    }
+    if (trackingNumber !== undefined) {
+      updates.push('tracking_number = ?');
+      params.push(trackingNumber || null);
+    }
+    if (trackingUrl !== undefined) {
+      updates.push('tracking_url = ?');
+      params.push(trackingUrl || null);
+    }
+
+    if (!updates.length) {
+      res.status(400).json({ error: 'No valid order fields provided.' });
+      return;
+    }
+
+    params.push(id);
     const [updRes] = await pool.query(
-      'UPDATE orders SET status = ? WHERE id = ?',
-      [status, id]
+      `UPDATE orders SET ${updates.join(', ')} WHERE id = ?`,
+      params
     );
     if (updRes.affectedRows === 0) {
       res.status(404).json({ error: 'Order not found.' });
@@ -1046,14 +1117,14 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req, res) => {
     }
 
     const [rows] = await pool.query('SELECT * FROM orders WHERE id = ? LIMIT 1', [id]);
-    res.json({ order: rows[0] });
+    const [hydrated] = await attachItemsToOrders(rows);
+    res.json({ order: hydrated });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to update order.';
     res.status(500).json({ error: message });
   }
 });
 
-// user login
 const JWT_SECRET = process.env.JWT_SECRET || 'change_this_in_production';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
@@ -1336,6 +1407,226 @@ app.post('/api/payments/create-order', requireAuth, async (req, res) => {
 });
 
 // Step 2: Verify Razorpay signature, decrement stock atomically, and mark order paid
+// app.post('/api/payments/verify', requireAuth, async (req, res) => {
+//   const conn = await pool.getConnection();
+//   try {
+//     const razorpayOrderId = String(req.body?.razorpay_order_id || '').trim();
+//     const razorpayPaymentId = String(req.body?.razorpay_payment_id || '').trim();
+//     const razorpaySignature = String(req.body?.razorpay_signature || '').trim();
+
+//     if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+//       res.status(400).json({ success: false, error: 'Missing payment verification parameters.' });
+//       return;
+//     }
+
+//     const secret = process.env.RAZORPAY_KEY_SECRET || '';
+//     const expectedSignature = crypto
+//       .createHmac('sha256', secret)
+//       .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+//       .digest('hex');
+
+//     const valid =
+//       expectedSignature.length === razorpaySignature.length &&
+//       crypto.timingSafeEqual(Buffer.from(expectedSignature), Buffer.from(razorpaySignature));
+
+//     if (!valid) {
+//       await pool.query(
+//         `UPDATE orders SET payment_status = 'failed' WHERE razorpay_order_id = ?`,
+//         [razorpayOrderId]
+//       );
+//       res.status(400).json({ success: false, error: 'Invalid payment signature.' });
+//       return;
+//     }
+
+//     await conn.beginTransaction();
+
+//     const [orderRows] = await conn.query(
+//       'SELECT * FROM orders WHERE razorpay_order_id = ? FOR UPDATE',
+//       [razorpayOrderId]
+//     );
+//     const order = orderRows[0];
+//     if (!order) {
+//       await conn.rollback();
+//       res.status(404).json({ success: false, error: 'Order not found.' });
+//       return;
+//     }
+
+//     if (order.payment_status === 'paid') {
+//       await conn.commit();
+//       res.json({ success: true, orderId: order.id, alreadyVerified: true });
+//       return;
+//     }
+
+//     const [orderItems] = await conn.query(
+//       'SELECT product_id, quantity, title_snapshot FROM order_items WHERE order_id = ?',
+//       [order.id]
+//     );
+
+//     for (const item of orderItems) {
+//       const [prodRows] = await conn.query(
+//         'SELECT stock_quantity FROM products WHERE id = ? FOR UPDATE',
+//         [item.product_id]
+//       );
+//       const stock = Number(prodRows[0]?.stock_quantity ?? 0);
+//       if (stock < Number(item.quantity)) {
+//         await conn.rollback();
+//         res.status(409).json({ success: false, error: `Insufficient stock for ${item.title_snapshot}.` });
+//         return;
+//       }
+//       await conn.query(
+//         'UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?',
+//         [item.quantity, item.product_id]
+//       );
+//     }
+
+//     await conn.query(
+//       `UPDATE orders
+//        SET payment_status = 'paid',
+//            status = 'confirmed',
+//            razorpay_payment_id = ?
+//        WHERE id = ?`,
+//       [razorpayPaymentId, order.id]
+//     );
+
+//     await conn.query(
+//       'INSERT INTO admin_notifications (order_id, message) VALUES (?, ?)',
+//       [order.id, `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`]
+//     );
+
+//     await conn.commit();
+//     res.json({ success: true, orderId: order.id, paymentId: razorpayPaymentId });
+//   } catch (error) {
+//     await conn.rollback();
+//     const message = error instanceof Error ? error.message : 'Payment verification failed.';
+//     res.status(500).json({ success: false, error: message });
+//   } finally {
+//     conn.release();
+//   }
+// });
+
+// app.post('/api/payments/verify', requireAuth, async (req, res) => {
+//   const conn = await pool.getConnection();
+//   try {
+//     const razorpayOrderId = String(req.body?.razorpay_order_id || '').trim();
+//     const razorpayPaymentId = String(req.body?.razorpay_payment_id || '').trim();
+//     const razorpaySignature = String(req.body?.razorpay_signature || '').trim();
+
+//     if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+//       res.status(400).json({ success: false, error: 'Missing payment verification parameters.' });
+//       return;
+//     }
+
+//     const secret = process.env.RAZORPAY_KEY_SECRET || '';
+//     const expectedSignature = crypto
+//       .createHmac('sha256', secret)
+//       .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+//       .digest('hex');
+
+//     const valid =
+//       expectedSignature.length === razorpaySignature.length &&
+//       crypto.timingSafeEqual(Buffer.from(expectedSignature), Buffer.from(razorpaySignature));
+
+//     if (!valid) {
+//       await pool.query(
+//         `UPDATE orders SET payment_status = 'failed' WHERE razorpay_order_id = ?`,
+//         [razorpayOrderId]
+//       );
+//       res.status(400).json({ success: false, error: 'Invalid payment signature.' });
+//       return;
+//     }
+
+//     await conn.beginTransaction();
+
+//     const [orderRows] = await conn.query(
+//       'SELECT * FROM orders WHERE razorpay_order_id = ? FOR UPDATE',
+//       [razorpayOrderId]
+//     );
+//     const order = orderRows[0];
+//     if (!order) {
+//       await conn.rollback();
+//       res.status(404).json({ success: false, error: 'Order not found.' });
+//       return;
+//     }
+
+//     if (order.payment_status === 'paid') {
+//       await conn.commit();
+//       res.json({ success: true, orderId: order.id, alreadyVerified: true });
+//       return;
+//     }
+
+//     const [orderItems] = await conn.query(
+//       'SELECT product_id, quantity, title_snapshot, price_inr_snapshot FROM order_items WHERE order_id = ?',
+//       [order.id]
+//     );
+
+//     for (const item of orderItems) {
+//       const [prodRows] = await conn.query(
+//         'SELECT stock_quantity FROM products WHERE id = ? FOR UPDATE',
+//         [item.product_id]
+//       );
+//       const stock = Number(prodRows[0]?.stock_quantity ?? 0);
+//       if (stock < Number(item.quantity)) {
+//         await conn.rollback();
+//         res.status(409).json({ success: false, error: `Insufficient stock for ${item.title_snapshot}.` });
+//         return;
+//       }
+//       await conn.query(
+//         'UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?',
+//         [item.quantity, item.product_id]
+//       );
+//     }
+
+//     await conn.query(
+//       `UPDATE orders
+//        SET payment_status = 'paid',
+//            status = 'confirmed',
+//            razorpay_payment_id = ?
+//        WHERE id = ?`,
+//       [razorpayPaymentId, order.id]
+//     );
+
+//     await conn.query(
+//       'INSERT INTO admin_notifications (order_id, message) VALUES (?, ?)',
+//       [order.id, `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`]
+//     );
+
+//     await conn.commit();
+
+//     const settings = await getStoreSettings();
+//     const ownerEmail = (process.env.OWNER_EMAIL || settings.adminEmail || process.env.SMTP_USER || '').trim();
+//     const items = orderItems.map((item) => ({
+//       title: String(item.title_snapshot),
+//       priceInr: Number(item.price_inr_snapshot ?? 0),
+//       quantity: Number(item.quantity),
+//     }));
+
+//     const notifications = await sendOrderNotifications({
+//       order: {
+//         ...order,
+//         payment_status: 'paid',
+//         status: 'confirmed',
+//         razorpay_payment_id: razorpayPaymentId,
+//       },
+//       items,
+//       ownerEmail,
+//       ownerWhatsapp: settings.adminWhatsapp,
+//     });
+
+//     res.json({
+//       success: true,
+//       orderId: order.id,
+//       paymentId: razorpayPaymentId,
+//       notifications,
+//     });
+//   } catch (error) {
+//     await conn.rollback();
+//     const message = error instanceof Error ? error.message : 'Payment verification failed.';
+//     res.status(500).json({ success: false, error: message });
+//   } finally {
+//     conn.release();
+//   }
+// });
+
 app.post('/api/payments/verify', requireAuth, async (req, res) => {
   const conn = await pool.getConnection();
   try {
@@ -1387,7 +1678,7 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
     }
 
     const [orderItems] = await conn.query(
-      'SELECT product_id, quantity, title_snapshot FROM order_items WHERE order_id = ?',
+      'SELECT product_id, quantity, title_snapshot, price_inr_snapshot FROM order_items WHERE order_id = ?',
       [order.id]
     );
 
@@ -1423,7 +1714,61 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
     );
 
     await conn.commit();
-    res.json({ success: true, orderId: order.id, paymentId: razorpayPaymentId });
+
+    const items = orderItems.map((item) => ({
+      productId: item.product_id,
+      title: String(item.title_snapshot),
+      priceInr: Number(item.price_inr_snapshot ?? 0),
+      quantity: Number(item.quantity),
+      lineTotalInr: Number(item.price_inr_snapshot ?? 0) * Number(item.quantity),
+    }));
+
+    const paidOrder = {
+      ...order,
+      payment_status: 'paid',
+      status: 'confirmed',
+      razorpay_payment_id: razorpayPaymentId,
+      items,
+    };
+
+    broadcastAdminEvent('purchase_completed', {
+      id: Date.now(),
+      orderId: order.id,
+      message: `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`,
+      createdAt: new Date().toISOString(),
+      order: paidOrder,
+    });
+
+    let notifications = {
+      customerEmailSent: false,
+      ownerEmailSent: false,
+      ownerWhatsappSent: false,
+    };
+
+    try {
+      const settings = await getStoreSettings();
+      const ownerEmail = (process.env.OWNER_EMAIL || settings.adminEmail || process.env.SMTP_USER || '').trim();
+      const result = await sendOrderNotifications({
+        order: paidOrder,
+        items,
+        ownerEmail,
+        ownerWhatsapp: settings.adminWhatsapp,
+      });
+      notifications = {
+        customerEmailSent: Boolean(result?.customerEmailSent),
+        ownerEmailSent: Boolean(result?.ownerEmailSent),
+        ownerWhatsappSent: Boolean(result?.ownerWhatsappSent),
+      };
+    } catch (notifyErr) {
+      console.error('Order notification error:', notifyErr);
+    }
+
+    res.json({
+      success: true,
+      orderId: order.id,
+      paymentId: razorpayPaymentId,
+      notifications,
+    });
   } catch (error) {
     await conn.rollback();
     const message = error instanceof Error ? error.message : 'Payment verification failed.';
@@ -1635,6 +1980,135 @@ app.delete('/api/account/profile', requireCustomer, async (req, res) => {
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Failed to delete account.' });
+  }
+});
+
+const adminSseClients = new Set();
+
+function broadcastAdminEvent(eventName, payload) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of adminSseClients) {
+    try {
+      res.write(frame);
+    } catch {
+      adminSseClients.delete(res);
+    }
+  }
+}
+
+async function attachItemsToOrders(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return [];
+
+  const orderIds = orders.map((o) => o.id);
+  const placeholders = orderIds.map(() => '?').join(',');
+
+  const [itemRows] = await pool.query(
+    `SELECT
+       oi.id,
+       oi.order_id,
+       oi.product_id,
+       oi.title_snapshot,
+       oi.price_inr_snapshot,
+       oi.quantity,
+       p.image_url,
+       p.category
+     FROM order_items oi
+     LEFT JOIN products p ON p.id = oi.product_id
+     WHERE oi.order_id IN (${placeholders})
+     ORDER BY oi.id ASC`,
+    orderIds
+  );
+
+  const byOrderId = new Map();
+  for (const row of itemRows) {
+    const list = byOrderId.get(row.order_id) ?? [];
+    const priceInr = Number(row.price_inr_snapshot ?? 0);
+    const quantity = Number(row.quantity ?? 1);
+    list.push({
+      id: row.id,
+      orderId: row.order_id,
+      productId: row.product_id,
+      title: row.title_snapshot,
+      priceInr,
+      quantity,
+      lineTotalInr: priceInr * quantity,
+      imageUrl: row.image_url ?? null,
+      category: row.category ?? null,
+    });
+    byOrderId.set(row.order_id, list);
+  }
+
+  return orders.map((o) => ({
+    ...o,
+    total_inr: Number(o.total_inr ?? 0),
+    items: byOrderId.get(o.id) ?? [],
+  }));
+}
+
+app.get('/api/admin/notifications/stream', requireAdmin, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+  adminSseClients.add(res);
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+      adminSseClients.delete(res);
+    }
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    adminSseClients.delete(res);
+  });
+});
+
+app.patch('/api/admin/notifications/read-all', requireAdmin, async (_req, res) => {
+  try {
+    await pool.query('UPDATE admin_notifications SET is_read = 1 WHERE is_read = 0');
+    res.json({ success: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to mark notifications read.';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+  try {
+    const [[inventory], [allOrders], [notifications], [inquiries], settings] = await Promise.all([
+      pool.query('SELECT * FROM products ORDER BY id DESC'),
+      pool.query('SELECT * FROM orders ORDER BY created_at DESC'),
+      pool.query('SELECT * FROM admin_notifications ORDER BY created_at DESC LIMIT 100'),
+      pool.query('SELECT * FROM contact_messages ORDER BY created_at DESC'),
+      getStoreSettings(),
+    ]);
+
+    const ordersWithItems = await attachItemsToOrders(allOrders);
+
+    res.json({
+      products: inventory,
+      orders: ordersWithItems,
+      notifications,
+      inquiries,
+      settings: {
+        adminEmail: settings.adminEmail,
+        adminWhatsapp: settings.adminWhatsapp,
+      },
+      channelStatus: {
+        smtpConfigured: isSmtpConfigured(),
+        whatsappApiConfigured: isWhatsappApiConfigured(),
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to load admin dashboard.';
+    res.status(500).json({ error: message });
   }
 });
 
