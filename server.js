@@ -705,35 +705,35 @@ app.post('/api/admin/login', async (req, res) => {
 });
 
 // Admin Protected Routes
-app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
-  try {
-    const [[inventory], [allOrders], [notifications], [inquiries], settings] = await Promise.all([
-      pool.query('SELECT * FROM products ORDER BY id DESC'),
-      pool.query('SELECT * FROM orders ORDER BY created_at DESC'),
-      pool.query('SELECT * FROM admin_notifications ORDER BY created_at DESC'),
-      pool.query('SELECT * FROM contact_messages ORDER BY created_at DESC'),
-      getStoreSettings(),
-    ]);
+// app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+//   try {
+//     const [[inventory], [allOrders], [notifications], [inquiries], settings] = await Promise.all([
+//       pool.query('SELECT * FROM products ORDER BY id DESC'),
+//       pool.query('SELECT * FROM orders ORDER BY created_at DESC'),
+//       pool.query('SELECT * FROM admin_notifications ORDER BY created_at DESC'),
+//       pool.query('SELECT * FROM contact_messages ORDER BY created_at DESC'),
+//       getStoreSettings(),
+//     ]);
 
-    res.json({
-      products: inventory,
-      orders: allOrders,
-      notifications,
-      inquiries,
-      settings: {
-        adminEmail: settings.adminEmail,
-        adminWhatsapp: settings.adminWhatsapp,
-      },
-      channelStatus: {
-        smtpConfigured: isSmtpConfigured(),
-        whatsappApiConfigured: isWhatsappApiConfigured(),
-      },
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to load admin dashboard.';
-    res.status(500).json({ error: message });
-  }
-});
+//     res.json({
+//       products: inventory,
+//       orders: allOrders,
+//       notifications,
+//       inquiries,
+//       settings: {
+//         adminEmail: settings.adminEmail,
+//         adminWhatsapp: settings.adminWhatsapp,
+//       },
+//       channelStatus: {
+//         smtpConfigured: isSmtpConfigured(),
+//         whatsappApiConfigured: isWhatsappApiConfigured(),
+//       },
+//     });
+//   } catch (error) {
+//     const message = error instanceof Error ? error.message : 'Failed to load admin dashboard.';
+//     res.status(500).json({ error: message });
+//   }
+// });
 
 app.post('/api/admin/products', async (req, res) => {
   try {
@@ -2080,6 +2080,148 @@ app.patch('/api/admin/notifications/read-all', requireAdmin, async (_req, res) =
   }
 });
 
+// app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+//   try {
+//     const [[inventory], [allOrders], [notifications], [inquiries], settings] = await Promise.all([
+//       pool.query('SELECT * FROM products ORDER BY id DESC'),
+//       pool.query('SELECT * FROM orders ORDER BY created_at DESC'),
+//       pool.query('SELECT * FROM admin_notifications ORDER BY created_at DESC LIMIT 100'),
+//       pool.query('SELECT * FROM contact_messages ORDER BY created_at DESC'),
+//       getStoreSettings(),
+//     ]);
+
+//     const ordersWithItems = await attachItemsToOrders(allOrders);
+
+//     res.json({
+//       products: inventory,
+//       orders: ordersWithItems,
+//       notifications,
+//       inquiries,
+//       settings: {
+//         adminEmail: settings.adminEmail,
+//         adminWhatsapp: settings.adminWhatsapp,
+//       },
+//       channelStatus: {
+//         smtpConfigured: isSmtpConfigured(),
+//         whatsappApiConfigured: isWhatsappApiConfigured(),
+//       },
+//     });
+//   } catch (error) {
+//     const message = error instanceof Error ? error.message : 'Failed to load admin dashboard.';
+//     res.status(500).json({ error: message });
+//   }
+// });
+
+// 1. Define the helper at module scope (before routes that use it)
+// async function attachItemsToOrdersDelivery(orders) {  
+//   if (!Array.isArray(orders) || orders.length === 0) return [];
+
+//   const orderIds = orders.map((o) => o.id).filter(Boolean);
+//   console.log("orderIds", orderIds)
+//   const itemsByOrderId = new Map();
+
+//   if (orderIds.length > 0) {
+//     // Adjust table/column names to match your schema if different
+//     const [itemRows] = await pool.query(
+//       `SELECT
+//          oi.order_id,
+//          oi.product_id AS productId,
+//          COALESCE(oi.title, p.title, 'Item') AS title,
+//          COALESCE(oi.price_inr, p.price_inr, 0) AS priceInr,
+//          COALESCE(oi.quantity, 1) AS quantity
+//        FROM order_items oi
+//        LEFT JOIN products p ON p.id = oi.product_id
+//        WHERE oi.order_id IN (?)`,
+//       [orderIds]
+//     );
+//     console.log("itemRows", itemRows)
+//     for (const row of itemRows) {
+//       const list = itemsByOrderId.get(row.order_id) ?? [];
+//       const priceInr = Number(row.priceInr) || 0;
+//       const quantity = Number(row.quantity) || 1;
+//       list.push({
+//         productId: row.productId,
+//         title: row.title,
+//         priceInr,
+//         quantity,
+//         lineTotalInr: priceInr * quantity,
+//       });
+//       itemsByOrderId.set(row.order_id, list);
+//     }
+//   }
+
+//   return orders.map((order) => {
+//     let parsedItems = itemsByOrderId.get(order.id) ?? [];
+//     if (parsedItems.length === 0 && order.items_json) {
+//       try {
+//         const raw = typeof order.items_json === 'string' ? JSON.parse(order.items_json) : order.items_json;
+//         if (Array.isArray(raw)) parsedItems = raw;
+//       } catch {
+//         parsedItems = [];
+//       }
+//     }
+//     return { ...order, items: parsedItems };
+//   });
+// }
+
+async function attachItemsToOrdersDelivery(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return [];
+
+  const orderIds = orders
+    .map((o) => Number(o.id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  const itemsByOrderId = new Map();
+
+  if (orderIds.length > 0) {
+    const placeholders = orderIds.map(() => '?').join(', ');
+    const [itemRows] = await pool.query(
+      `SELECT
+         oi.order_id,
+         oi.product_id AS productId,
+         COALESCE(oi.title_snapshot, p.title, 'Item') AS title,
+         COALESCE(oi.price_inr_snapshot, p.price_inr, 0) AS priceInr,
+         COALESCE(oi.quantity, 1) AS quantity
+       FROM order_items oi
+       LEFT JOIN products p ON p.id = oi.product_id
+       WHERE oi.order_id IN (${placeholders})`,
+      orderIds
+    );
+
+    console.log('itemRows', itemRows);
+
+    for (const row of itemRows) {
+      const list = itemsByOrderId.get(row.order_id) ?? [];
+      const priceInr = Number(row.priceInr) || 0;
+      const quantity = Number(row.quantity) || 1;
+      list.push({
+        productId: row.productId,
+        title: row.title,
+        priceInr,
+        quantity,
+        lineTotalInr: priceInr * quantity,
+      });
+      itemsByOrderId.set(row.order_id, list);
+    }
+  }
+
+  return orders.map((order) => {
+    let parsedItems = itemsByOrderId.get(order.id) ?? [];
+    if (parsedItems.length === 0 && order.items_json) {
+      try {
+        const raw =
+          typeof order.items_json === 'string'
+            ? JSON.parse(order.items_json)
+            : order.items_json;
+        if (Array.isArray(raw)) parsedItems = raw;
+      } catch {
+        parsedItems = [];
+      }
+    }
+    return { ...order, items: parsedItems };
+  });
+}
+
+// 2. Route handler (already calling attachItemsToOrders)
 app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
   try {
     const [[inventory], [allOrders], [notifications], [inquiries], settings] = await Promise.all([
@@ -2090,7 +2232,7 @@ app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
       getStoreSettings(),
     ]);
 
-    const ordersWithItems = await attachItemsToOrders(allOrders);
+    const ordersWithItems = await attachItemsToOrdersDelivery(allOrders);
 
     res.json({
       products: inventory,
