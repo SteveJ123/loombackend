@@ -2185,9 +2185,7 @@ async function attachItemsToOrdersDelivery(orders) {
        LEFT JOIN products p ON p.id = oi.product_id
        WHERE oi.order_id IN (${placeholders})`,
       orderIds
-    );
-
-    console.log('itemRows', itemRows);
+    );    
 
     for (const row of itemRows) {
       const list = itemsByOrderId.get(row.order_id) ?? [];
@@ -2251,6 +2249,223 @@ app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to load admin dashboard.';
     res.status(500).json({ error: message });
+  }
+});
+
+// Helper: call Razorpay Refund API using your existing `razorpay` SDK instance
+async function createRazorpayRefund(paymentId, amountInr, notes = {}) {
+  const amountPaise = Math.round(Number(amountInr) * 100);
+  if (!razorpay) {
+    throw new Error('Razorpay is not configured on the server.');
+  }
+  if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+    throw new Error('Invalid refund amount.');
+  }
+
+  // razorpay-node v2 supports payments.refund(paymentId, { amount, speed, notes })
+  return razorpay.payments.refund(paymentId, {
+    amount: amountPaise,
+    speed: 'optimum',
+    notes,
+  });
+}
+
+app.post('/api/admin/orders/:id/refund', requireAdmin, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+
+    const reason = String(req.body?.reason || 'Refund requested').trim().slice(0, 255);
+    const requestedItems = Array.isArray(req.body?.items) ? req.body.items : null;
+
+    await conn.beginTransaction();
+
+    const [orderRows] = await conn.query(
+      'SELECT * FROM orders WHERE id = ? FOR UPDATE',
+      [orderId]
+    );
+    const order = orderRows[0];
+    if (!order) {
+      await conn.rollback();
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    if (!order.razorpay_payment_id || order.payment_status === 'pending' || order.payment_status === 'failed') {
+      await conn.rollback();
+      res.status(400).json({ error: 'Order does not have a refundable Razorpay payment.' });
+      return;
+    }
+
+    const [itemRows] = await conn.query(
+      `SELECT id, order_id, product_id, title_snapshot, price_inr_snapshot, quantity, refunded_quantity
+       FROM order_items
+       WHERE order_id = ?
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    if (!itemRows.length) {
+      await conn.rollback();
+      res.status(400).json({ error: 'No order items found for this order.' });
+      return;
+    }
+
+    // Build map of quantities to refund per order_items.id
+    const refundPlan = [];
+    if (requestedItems && requestedItems.length > 0) {
+      const byId = new Map(itemRows.map((r) => [Number(r.id), r]));
+      for (const reqItem of requestedItems) {
+        const orderItemId = Number(reqItem?.orderItemId ?? reqItem?.id);
+        const qty = Number(reqItem?.quantity);
+        const row = byId.get(orderItemId);
+
+        if (!row || !Number.isInteger(qty) || qty <= 0) {
+          await conn.rollback();
+          res.status(400).json({ error: 'Invalid item or refund quantity.' });
+          return;
+        }
+
+        const remainingQty = Number(row.quantity) - Number(row.refunded_quantity ?? 0);
+        if (qty > remainingQty) {
+          await conn.rollback();
+          res.status(409).json({
+            error: `Cannot refund ${qty} of "${row.title_snapshot}" (only ${remainingQty} remaining).`,
+          });
+          return;
+        }
+
+        refundPlan.push({
+          orderItemId: row.id,
+          productId: Number(row.product_id),
+          title: String(row.title_snapshot),
+          unitPriceInr: Number(row.price_inr_snapshot),
+          refundQty: qty,
+        });
+      }
+    } else {
+      // Full remaining refund across all items
+      for (const row of itemRows) {
+        const remainingQty = Number(row.quantity) - Number(row.refunded_quantity ?? 0);
+        if (remainingQty > 0) {
+          refundPlan.push({
+            orderItemId: row.id,
+            productId: Number(row.product_id),
+            title: String(row.title_snapshot),
+            unitPriceInr: Number(row.price_inr_snapshot),
+            refundQty: remainingQty,
+          });
+        }
+      }
+    }
+
+    if (!refundPlan.length) {
+      await conn.rollback();
+      res.status(409).json({ error: 'All items in this order have already been refunded.' });
+      return;
+    }
+
+    const refundAmountInr = refundPlan.reduce(
+      (sum, p) => sum + p.unitPriceInr * p.refundQty,
+      0
+    );
+
+    const prevRefundedInr = Number(order.refunded_inr ?? 0);
+    const totalOrderInr = Number(order.total_inr ?? 0);
+    if (prevRefundedInr + refundAmountInr > totalOrderInr) {
+      await conn.rollback();
+      res.status(409).json({ error: 'Refund amount exceeds remaining order total.' });
+      return;
+    }
+
+    // 1. Trigger refund on Razorpay
+    const rzpRefund = await createRazorpayRefund(order.razorpay_payment_id, refundAmountInr, {
+      orderId: String(orderId),
+      reason,
+    });
+
+    // 2. Update order_items.refunded_quantity and restore products.stock_quantity
+    for (const p of refundPlan) {
+      await conn.query(
+        `UPDATE order_items
+         SET refunded_quantity = refunded_quantity + ?
+         WHERE id = ?`,
+        [p.refundQty, p.orderItemId]
+      );
+
+      await conn.query(
+        `UPDATE products
+         SET stock_quantity = stock_quantity + ?
+         WHERE id = ?`,
+        [p.refundQty, p.productId]
+      );
+    }
+
+    // 3. Record refund & update orders totals/status
+    const newRefundedInr = prevRefundedInr + refundAmountInr;
+    const isFullRefund = newRefundedInr >= totalOrderInr;
+    const nextPaymentStatus = isFullRefund ? 'refunded' : 'partially_refunded';
+    const nextOrderStatus = isFullRefund ? 'refunded' : order.status;
+
+    await conn.query(
+      `INSERT INTO refunds (order_id, razorpay_payment_id, razorpay_refund_id, amount_inr, reason, status)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        orderId,
+        order.razorpay_payment_id,
+        rzpRefund.id,
+        refundAmountInr,
+        reason,
+        String(rzpRefund.status || 'processed'),
+      ]
+    );
+
+    await conn.query(
+      `UPDATE orders
+       SET refunded_inr = ?,
+           payment_status = ?,
+           status = ?
+       WHERE id = ?`,
+      [newRefundedInr, nextPaymentStatus, nextOrderStatus, orderId]
+    );
+
+    await conn.query(
+      'INSERT INTO admin_notifications (order_id, message) VALUES (?, ?)',
+      [orderId, `Refunded ₹${refundAmountInr} for order #${orderId} (${rzpRefund.id})`]
+    );
+
+    await conn.commit();
+
+    const [updatedOrders] = await pool.query('SELECT * FROM orders WHERE id = ? LIMIT 1', [orderId]);
+    const [hydratedOrder] = await attachItemsToOrdersDelivery(updatedOrders);
+
+    broadcastAdminEvent('order_refunded', {
+      orderId,
+      refundId: rzpRefund.id,
+      amountInr: refundAmountInr,
+      order: hydratedOrder,
+    });
+
+    res.status(201).json({
+      success: true,
+      refund: {
+        razorpayRefundId: rzpRefund.id,
+        status: rzpRefund.status,
+        amountInr: refundAmountInr,
+        items: refundPlan,
+      },
+      order: hydratedOrder,
+    });
+  } catch (error) {
+    await conn.rollback();
+    const message = error instanceof Error ? error.message : 'Failed to process refund.';
+    res.status(500).json({ error: message });
+  } finally {
+    conn.release();
   }
 });
 
