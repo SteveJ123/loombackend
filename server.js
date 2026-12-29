@@ -2180,7 +2180,10 @@ async function attachItemsToOrdersDelivery(orders) {
          oi.product_id AS productId,
          COALESCE(oi.title_snapshot, p.title, 'Item') AS title,
          COALESCE(oi.price_inr_snapshot, p.price_inr, 0) AS priceInr,
-         COALESCE(oi.quantity, 1) AS quantity
+         COALESCE(oi.quantity, 1) AS quantity,
+         COALESCE(oi.refunded_quantity, 0) AS refunded_quantity,
+         p.image_url AS imageUrl,
+         p.category
        FROM order_items oi
        LEFT JOIN products p ON p.id = oi.product_id
        WHERE oi.order_id IN (${placeholders})`,
@@ -2192,11 +2195,16 @@ async function attachItemsToOrdersDelivery(orders) {
       const priceInr = Number(row.priceInr) || 0;
       const quantity = Number(row.quantity) || 1;
       list.push({
+        id: row.id,
         productId: row.productId,
         title: row.title,
         priceInr,
         quantity,
+        refunded_quantity: Number(row.refunded_quantity) || 0,
         lineTotalInr: priceInr * quantity,
+        imageUrl: row.imageUrl ?? null,
+        image_url: row.imageUrl ?? null,
+        category: row.category ?? null,
       });
       itemsByOrderId.set(row.order_id, list);
     }
@@ -2210,7 +2218,14 @@ async function attachItemsToOrdersDelivery(orders) {
           typeof order.items_json === 'string'
             ? JSON.parse(order.items_json)
             : order.items_json;
-        if (Array.isArray(raw)) parsedItems = raw;
+        // if (Array.isArray(raw)) parsedItems = raw;
+         if (Array.isArray(raw)) {
+          parsedItems = raw.map((item) => ({
+            ...item,
+            imageUrl: item?.imageUrl ?? item?.image_url ?? null,
+            image_url: item?.image_url ?? item?.imageUrl ?? null,
+          }));
+        }
       } catch {
         parsedItems = [];
       }
