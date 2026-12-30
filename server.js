@@ -34,7 +34,7 @@ app.use((_req, res, next) => {
 
 const allowedOrigins = [
   'https://crfashionclubembroidery.com',
-    'https://www.crfashionclubembroidery.com',  
+  'https://www.crfashionclubembroidery.com',
   'http://localhost:4200',
   'http://127.0.0.1:4200',
 ];
@@ -948,6 +948,24 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
 });
 
 
+// app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
+//   try {
+//     const id = Number(req.params.id);
+//     if (!Number.isInteger(id) || id <= 0) {
+//       res.status(400).json({ error: 'Invalid product ID.' });
+//       return;
+//     }
+//     const [delRes] = await pool.query(
+//       'DELETE FROM products WHERE id = ?',
+//       [id]
+//     );
+//     res.json({ deleted: delRes.affectedRows > 0, id });
+//   } catch (error) {
+//     const message = error instanceof Error ? error.message : 'Failed to delete product.';
+//     res.status(500).json({ error: message });
+//   }
+// });
+
 app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
   try {
     const id = Number(req.params.id);
@@ -955,12 +973,34 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req, res) => {
       res.status(400).json({ error: 'Invalid product ID.' });
       return;
     }
+
     const [delRes] = await pool.query(
       'DELETE FROM products WHERE id = ?',
       [id]
     );
-    res.json({ deleted: delRes.affectedRows > 0, id });
+
+    if (delRes.affectedRows === 0) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+
+    res.json({ deleted: true, archived: false, id });
   } catch (error) {
+    if (error && (error.code === 'ER_ROW_IS_REFERENCED_2' || error.errno === 1451)) {
+      const id = Number(req.params.id);
+      await pool.query(
+        'UPDATE products SET is_active = 0, stock_quantity = 0 WHERE id = ?',
+        [id]
+      );
+      res.status(200).json({
+        deleted: false,
+        archived: true,
+        id,
+        message: 'Product is part of existing orders, so it was archived instead of deleted.',
+      });
+      return;
+    }
+
     const message = error instanceof Error ? error.message : 'Failed to delete product.';
     res.status(500).json({ error: message });
   }
@@ -1708,10 +1748,17 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
       [razorpayPaymentId, order.id]
     );
 
-    await conn.query(
-      'INSERT INTO admin_notifications (order_id, message) VALUES (?, ?)',
+    // await conn.query(
+    //   'INSERT INTO admin_notifications (order_id, message) VALUES (?, ?)',
+    //   [order.id, `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`]
+    // );
+
+
+    const [notifRes] = await conn.query(
+      'INSERT INTO admin_notifications (order_id, message, is_read) VALUES (?, ?, 0)',
       [order.id, `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`]
     );
+    const notificationId = notifRes.insertId;
 
     await conn.commit();
 
@@ -1732,7 +1779,8 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
     };
 
     broadcastAdminEvent('purchase_completed', {
-      id: Date.now(),
+      id: notificationId,
+      // id: Date.now(),
       orderId: order.id,
       message: `Paid order #${order.id} from ${order.customer_name} (₹${order.total_inr})`,
       createdAt: new Date().toISOString(),
@@ -2070,12 +2118,67 @@ app.get('/api/admin/notifications/stream', requireAdmin, (req, res) => {
   });
 });
 
+// app.patch('/api/admin/notifications/read-all', requireAdmin, async (_req, res) => {
+//   try {
+//     await pool.query('UPDATE admin_notifications SET is_read = 1 WHERE is_read = 0');
+//     res.json({ success: true });
+//   } catch (error) {
+//     const message = error instanceof Error ? error.message : 'Failed to mark notifications read.';
+//     res.status(500).json({ error: message });
+//   }
+// });
+
 app.patch('/api/admin/notifications/read-all', requireAdmin, async (_req, res) => {
   try {
-    await pool.query('UPDATE admin_notifications SET is_read = 1 WHERE is_read = 0');
-    res.json({ success: true });
+    const [result] = await pool.query(
+      `UPDATE admin_notifications
+       SET is_read = 1, read_at = COALESCE(read_at, NOW())
+       WHERE is_read = 0`
+    );
+
+    res.json({
+      success: true,
+      updatedCount: Number(result.affectedRows ?? 0),
+      unreadCount: 0,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to mark notifications read.';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.patch('/api/admin/notifications/:id/read', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid notification ID.' });
+      return;
+    }
+
+    const [result] = await pool.query(
+      `UPDATE admin_notifications
+       SET is_read = 1, read_at = COALESCE(read_at, NOW())
+       WHERE id = ?`,
+      [id]
+    );
+
+    if (result.affectedRows === 0) {
+      res.status(404).json({ error: 'Notification not found.' });
+      return;
+    }
+
+    const [[unreadRow]] = await pool.query(
+      'SELECT COUNT(*) AS unreadCount FROM admin_notifications WHERE is_read = 0'
+    );
+
+    res.json({
+      success: true,
+      id,
+      is_read: 1,
+      unreadCount: Number(unreadRow?.unreadCount ?? 0),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to mark notification read.';
     res.status(500).json({ error: message });
   }
 });
@@ -2188,7 +2291,7 @@ async function attachItemsToOrdersDelivery(orders) {
        LEFT JOIN products p ON p.id = oi.product_id
        WHERE oi.order_id IN (${placeholders})`,
       orderIds
-    );    
+    );
 
     for (const row of itemRows) {
       const list = itemsByOrderId.get(row.order_id) ?? [];
@@ -2219,7 +2322,7 @@ async function attachItemsToOrdersDelivery(orders) {
             ? JSON.parse(order.items_json)
             : order.items_json;
         // if (Array.isArray(raw)) parsedItems = raw;
-         if (Array.isArray(raw)) {
+        if (Array.isArray(raw)) {
           parsedItems = raw.map((item) => ({
             ...item,
             imageUrl: item?.imageUrl ?? item?.image_url ?? null,
